@@ -18,6 +18,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/tickets', [TicketController::class, 'store']);
     Route::get('/tickets/{ticket}', [TicketController::class, 'show']);
 
+    Route::patch('/tickets/{ticket}/close', [TicketController::class, 'close']);
+    Route::patch('/tickets/{ticket}/reopen', [TicketController::class, 'reopen']);
+    Route::patch('/tickets/{ticket}/archive', [TicketController::class, 'archive']);
+    Route::patch('/tickets/{ticket}/restore', [TicketController::class, 'restore']);
+
     Route::post(
         '/tickets/{ticket}/messages',
         [TicketMessageController::class, 'store']
