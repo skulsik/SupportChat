@@ -1,7 +1,25 @@
 <?php
 
+use App\Models\Ticket;
+use App\Models\User;
 use Illuminate\Support\Facades\Broadcast;
 
-Broadcast::channel('App.Models.User.{id}', function ($user, $id) {
-    return (string) $user->id === (string) $id;
+Broadcast::channel('App.Models.User.{id}', function (User $user, string $id) {
+    return (string) $user->id === $id;
+});
+
+Broadcast::channel('tickets.{ticket}', function (
+    User $user,
+    Ticket $ticket
+): bool {
+    if ($ticket->isArchived()) {
+        return false;
+    }
+
+    if ($user->isSupport()) {
+        return true;
+    }
+
+    return $user->isCustomer()
+        && $ticket->user_id === $user->id;
 });

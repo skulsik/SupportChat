@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreTicketRequest;
 use App\Http\Resources\TicketResource;
 use App\Models\Ticket;
+use App\Services\Outbox\OutboxEventRecorder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -30,22 +31,33 @@ class TicketController extends Controller
             ->response();
     }
 
-    public function store(StoreTicketRequest $request): JsonResponse
-    {
+    public function store(
+        StoreTicketRequest $request,
+        OutboxEventRecorder $outbox
+    ): JsonResponse {
         $data = $request->validated();
 
-        $ticket = DB::transaction(function () use ($request, $data): Ticket {
+        $ticket = DB::transaction(function () use (
+            $request,
+            $data,
+            $outbox
+        ): Ticket {
             $ticket = Ticket::create([
                 'user_id' => $request->user()->id,
                 'subject' => $data['subject'],
                 'status' => Ticket::STATUS_OPEN,
             ]);
 
-            $ticket->messages()->create([
+            $message = $ticket->messages()->create([
                 'user_id' => $request->user()->id,
                 'body' => $data['message'],
                 'client_message_id' => $data['client_message_id'],
             ]);
+
+            $outbox->recordMessageCreated(
+                $message,
+                $request->attributes->get('correlation_id')
+            );
 
             return $ticket;
         });

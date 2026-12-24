@@ -33,6 +33,7 @@ services:
     restart: "no"
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     environment:
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: mysql
       DB_PORT: 3306
@@ -71,6 +72,7 @@ services:
         APP_GID: ${APP_GID:-1000}
     restart: unless-stopped
     environment:
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: mysql
       DB_PORT: 3306
@@ -93,10 +95,15 @@ services:
       backend-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "php-fpm", "-t"]
+      test:
+        - CMD
+        - php
+        - -r
+        - '$$s = @fsockopen("127.0.0.1", 9000, $$errno, $$error, 3); if (! $$s) { exit(1); } fclose($$s);'
       interval: 15s
       timeout: 5s
       retries: 3
+      start_period: 10s
 
   nginx:
     image: nginx:1.27-alpine
@@ -122,6 +129,7 @@ services:
     restart: unless-stopped
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     environment:
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: mysql
       DB_PORT: 3306
@@ -150,6 +158,7 @@ services:
     restart: unless-stopped
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     environment:
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: mysql
       DB_PORT: 3306
@@ -173,6 +182,32 @@ services:
       - --tries=3
       - --backoff=5
       - --timeout=90
+
+  scheduler:
+    image: supportchat-backend:local
+    restart: unless-stopped
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    environment:
+      LOG_CHANNEL: stderr
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE:-supportchat}
+      DB_USERNAME: ${MYSQL_USER:-supportchat}
+      DB_PASSWORD: ${MYSQL_PASSWORD:-supportchat-local-password}
+      CACHE_STORE: database
+      REVERB_HOST: reverb
+      REVERB_PORT: 8080
+      REVERB_SCHEME: http
+    volumes:
+      - ./backend:/var/www/html
+      - backend_vendor:/var/www/html/vendor
+      - backend_storage:/var/www/html/storage
+      - backend_bootstrap_cache:/var/www/html/bootstrap/cache
+    depends_on:
+      backend-init:
+        condition: service_completed_successfully
+    command: php artisan schedule:work
 
   frontend:
     build:

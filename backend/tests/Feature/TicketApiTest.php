@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\OutboxEvent;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
 use App\Models\User;
@@ -59,15 +60,17 @@ class TicketApiTest extends TestCase
         ]);
 
         $uuid = (string) Str::uuid();
+        $correlationId = (string) Str::uuid();
 
         $response = $this->actingAs($customer, 'sanctum')
             ->postJson('/api/tickets', [
                 'subject' => 'Проблема с авторизацией',
                 'message' => 'Не получается войти в личный кабинет.',
                 'client_message_id' => $uuid,
-            ]);
+            ], ['X-Correlation-ID' => $correlationId]);
 
         $response->assertCreated()
+            ->assertHeader('X-Correlation-ID', $correlationId)
             ->assertJsonPath('data.subject', 'Проблема с авторизацией')
             ->assertJsonPath('data.status', Ticket::STATUS_OPEN);
 
@@ -80,6 +83,42 @@ class TicketApiTest extends TestCase
             'user_id' => $customer->id,
             'body' => 'Не получается войти в личный кабинет.',
             'client_message_id' => $uuid,
+        ]);
+
+        $this->assertDatabaseCount('outbox_events', 1);
+
+        $event = OutboxEvent::query()->first();
+
+        $this->assertSame('ticket.message.created', $event->event_type);
+        $this->assertSame($correlationId, $event->correlation_id);
+        $this->assertSame(
+            $this->getDatabaseMessageId($customer->id, $uuid),
+            $event->payload['message_id']
+        );
+    }
+
+    public function test_server_generates_correlation_id_when_header_is_missing(): void
+    {
+        $customer = User::factory()->create([
+            'role' => User::ROLE_CUSTOMER,
+        ]);
+
+        $response = $this->actingAs($customer, 'sanctum')
+            ->postJson('/api/tickets', [
+                'subject' => 'Тестовое обращение',
+                'message' => 'Тестовое сообщение',
+                'client_message_id' => (string) Str::uuid(),
+            ]);
+
+        $response->assertCreated();
+
+        $correlationId = $response->headers->get('X-Correlation-ID');
+
+        $this->assertNotNull($correlationId);
+        $this->assertTrue(Str::isUuid($correlationId));
+
+        $this->assertDatabaseHas('outbox_events', [
+            'correlation_id' => $correlationId,
         ]);
     }
 
@@ -148,14 +187,21 @@ class TicketApiTest extends TestCase
         ]);
 
         $uuid = (string) Str::uuid();
+        $correlationId = (string) Str::uuid();
 
         $this->actingAs($customer, 'sanctum')
             ->postJson("/api/tickets/{$ticket->id}/messages", [
                 'message' => 'Дополнительная информация.',
                 'client_message_id' => $uuid,
-            ])
+            ], ['X-Correlation-ID' => $correlationId])
             ->assertCreated()
+            ->assertHeader('X-Correlation-ID', $correlationId)
             ->assertJsonPath('data.body', 'Дополнительная информация.');
+
+        $this->assertDatabaseHas('outbox_events', [
+            'aggregate_id' => $ticket->id,
+            'correlation_id' => $correlationId,
+        ]);
 
         $this->assertDatabaseHas('ticket_messages', [
             'ticket_id' => $ticket->id,
@@ -194,6 +240,8 @@ class TicketApiTest extends TestCase
                 ->where('client_message_id', $uuid)
                 ->count()
         );
+
+        $this->assertDatabaseCount('outbox_events', 1);
     }
 
     public function test_messages_cannot_be_sent_to_closed_ticket(): void
@@ -230,5 +278,13 @@ class TicketApiTest extends TestCase
                 'client_message_id' => (string) Str::uuid(),
             ])
             ->assertStatus(409);
+    }
+
+    private function getDatabaseMessageId(int $userId, string $uuid): int
+    {
+        return (int) TicketMessage::query()
+            ->where('user_id', $userId)
+            ->where('client_message_id', $uuid)
+            ->value('id');
     }
 }
