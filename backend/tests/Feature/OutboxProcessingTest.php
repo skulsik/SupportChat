@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Events\MessageCreated;
+use App\Events\TicketCreated;
 use App\Models\OutboxEvent;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
@@ -46,6 +47,37 @@ class OutboxProcessingTest extends TestCase
         $this->assertNotNull($event->processed_at);
         $this->assertNull($event->failed_at);
         $this->assertNull($event->lock_token);
+        $this->assertSame(1, $event->attempts);
+    }
+
+    public function test_pending_ticket_created_event_is_broadcast_and_processed(): void
+    {
+        Event::fake([TicketCreated::class]);
+
+        $ticket = Ticket::factory()->create();
+
+        $event = OutboxEvent::create([
+            'id' => (string) \Illuminate\Support\Str::uuid(),
+            'event_type' => OutboxEventRecorder::EVENT_TICKET_CREATED,
+            'aggregate_id' => $ticket->id,
+            'payload' => ['ticket_id' => $ticket->id],
+            'attempts' => 0,
+            'available_at' => now(),
+            'created_at' => now(),
+        ]);
+
+        $this->artisan('app:process-outbox-events')
+            ->assertSuccessful();
+
+        Event::assertDispatched(
+            TicketCreated::class,
+            fn (TicketCreated $broadcast) => $broadcast->ticketId === $ticket->id
+        );
+
+        $event->refresh();
+
+        $this->assertNotNull($event->processed_at);
+        $this->assertNull($event->failed_at);
         $this->assertSame(1, $event->attempts);
     }
 

@@ -83,6 +83,18 @@ class AuthTest extends TestCase
             ->assertUnauthorized();
     }
 
+    public function test_api_returns_401_without_accept_json_header(): void
+    {
+        $this->get('/api/tickets', [
+            'Origin' => 'http://localhost:3000',
+            'Referer' => 'http://localhost:3000/',
+        ])
+            ->assertUnauthorized()
+            ->assertJson([
+                'message' => 'Unauthenticated.',
+            ]);
+    }
+
     public function test_authenticated_user_can_get_own_profile(): void
     {
         $user = User::factory()->create();

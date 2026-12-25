@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Events\MessageCreated;
+use App\Events\TicketCreated;
 use App\Models\OutboxEvent;
 use App\Models\TicketMessage;
 use App\Services\Outbox\OutboxEventRecorder;
@@ -95,6 +96,9 @@ class ProcessOutboxEvents extends Command
                 OutboxEventRecorder::EVENT_TICKET_MESSAGE_CREATED =>
                     $this->broadcastMessageCreated($event),
 
+                OutboxEventRecorder::EVENT_TICKET_CREATED =>
+                    $this->broadcastTicketCreated($event),
+
                 default => throw new \UnexpectedValueException(
                     'Unsupported outbox event type.'
                 ),
@@ -146,6 +150,19 @@ class ProcessOutboxEvents extends Command
             ->firstOrFail();
 
         event(new MessageCreated($message));
+    }
+
+    private function broadcastTicketCreated(OutboxEvent $event): void
+    {
+        $ticketId = $event->payload['ticket_id'] ?? null;
+
+        if ($ticketId === null || (int) $ticketId !== (int) $event->aggregate_id) {
+            throw new \UnexpectedValueException(
+                'Outbox event does not contain a valid ticket ID.'
+            );
+        }
+
+        event(new TicketCreated((int) $ticketId));
     }
 
     private function handleFailure(

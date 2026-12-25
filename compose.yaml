@@ -61,7 +61,7 @@ services:
       - |
         sh docker/entrypoint-init.sh &&
         php artisan migrate --force &&
-        php artisan db:seed --force
+        sh docker/seed-if-empty.sh
 
   backend:
     image: supportchat-backend:local
@@ -141,6 +141,7 @@ services:
       REVERB_HOST: reverb
       REVERB_PORT: 8080
       REVERB_SCHEME: http
+      REVERB_ALLOWED_ORIGINS: ${REVERB_ALLOWED_ORIGINS:-localhost,127.0.0.1}
     volumes:
       - ./backend:/var/www/html
       - backend_vendor:/var/www/html/vendor

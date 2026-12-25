@@ -8,6 +8,10 @@ Broadcast::channel('App.Models.User.{id}', function (User $user, string $id) {
     return (string) $user->id === $id;
 });
 
+Broadcast::channel('support.tickets', function (User $user): bool {
+    return $user->isSupport();
+});
+
 Broadcast::channel('tickets.{ticket}', function (
     User $user,
     Ticket $ticket

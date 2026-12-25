@@ -13,6 +13,8 @@ use Illuminate\Support\Facades\DB;
 
 class TicketController extends Controller
 {
+    private const PER_PAGE = 20;
+
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -27,8 +29,9 @@ class TicketController extends Controller
             $query->where('user_id', $user->id);
         }
 
-        return TicketResource::collection($query->get())
-            ->response();
+        return TicketResource::collection(
+            $query->paginate(self::PER_PAGE)
+        )->response();
     }
 
     public function store(
@@ -54,18 +57,15 @@ class TicketController extends Controller
                 'client_message_id' => $data['client_message_id'],
             ]);
 
-            $outbox->recordMessageCreated(
-                $message,
-                $request->attributes->get('correlation_id')
-            );
+            $correlationId = $request->attributes->get('correlation_id');
+
+            $outbox->recordMessageCreated($message, $correlationId);
+            $outbox->recordTicketCreated($ticket->id, $correlationId);
 
             return $ticket;
         });
 
-        $ticket->load([
-            'user:id,name',
-            'messages.user:id,name,role',
-        ])->loadCount('messages');
+        $ticket->load('user:id,name')->loadCount('messages');
 
         return (new TicketResource($ticket))
             ->response()
@@ -78,78 +78,109 @@ class TicketController extends Controller
 
         $ticket->load([
             'user:id,name',
-            'messages.user:id,name,role',
+            'messages' => fn ($query) => $query
+                ->with('user:id,name,role')
+                ->reorder('id', 'desc')
+                ->limit(20),
         ])->loadCount('messages');
+
+        $ticket->setRelation(
+            'messages',
+            $ticket->messages->reverse()->values()
+        );
 
         return (new TicketResource($ticket))->response();
     }
 
     public function close(Request $request, Ticket $ticket): JsonResponse
     {
-        $this->authorize('close', $ticket);
-
-        if ($ticket->isArchived() || $ticket->isClosed()) {
-            return $this->conflict('Ticket is already closed or archived.');
-        }
-
-        $ticket->update([
-            'status' => Ticket::STATUS_CLOSED,
-            'closed_at' => now(),
-        ]);
-
-        return (new TicketResource($ticket->refresh()))->response();
+        return $this->transition($request, $ticket, 'close');
     }
 
     public function reopen(Request $request, Ticket $ticket): JsonResponse
     {
-        $this->authorize('reopen', $ticket);
-
-        if ($ticket->isArchived() || $ticket->isOpen()) {
-            return $this->conflict('Ticket is already open or archived.');
-        }
-
-        $ticket->update([
-            'status' => Ticket::STATUS_OPEN,
-            'closed_at' => null,
-        ]);
-
-        return (new TicketResource($ticket->refresh()))->response();
+        return $this->transition($request, $ticket, 'reopen');
     }
 
     public function archive(Request $request, Ticket $ticket): JsonResponse
     {
-        $this->authorize('archive', $ticket);
-
-        if ($ticket->isArchived()) {
-            return $this->conflict('Ticket is already archived.');
-        }
-
-        $ticket->update([
-            'archived_at' => now(),
-            'archived_by' => $request->user()->id,
-        ]);
-
-        return (new TicketResource($ticket->refresh()))->response();
+        return $this->transition($request, $ticket, 'archive');
     }
 
-    public function restore(Ticket $ticket): JsonResponse
+    public function restore(Request $request, Ticket $ticket): JsonResponse
     {
-        $this->authorize('restore', $ticket);
-
-        if (! $ticket->isArchived()) {
-            return $this->conflict('Ticket is not archived.');
-        }
-
-        $ticket->update([
-            'archived_at' => null,
-            'archived_by' => null,
-        ]);
-
-        return (new TicketResource($ticket->refresh()))->response();
+        return $this->transition($request, $ticket, 'restore');
     }
 
-    private function conflict(string $message): JsonResponse
-    {
-        return response()->json(['message' => $message], 409);
+    private function transition(
+        Request $request,
+        Ticket $ticket,
+        string $action
+    ): JsonResponse {
+        $this->authorize($action, $ticket);
+
+        $updated = DB::transaction(function () use (
+            $request,
+            $ticket,
+            $action
+        ): ?Ticket {
+            $locked = Ticket::query()
+                ->lockForUpdate()
+                ->findOrFail($ticket->id);
+
+            $this->authorize($action, $locked);
+
+            if ($locked->isArchived() && $action !== 'restore') {
+                return null;
+            }
+
+            switch ($action) {
+                case 'close':
+                    if ($locked->isClosed()) {
+                        return null;
+                    }
+
+                    $locked->status = Ticket::STATUS_CLOSED;
+                    $locked->closed_at = now();
+                    break;
+
+                case 'reopen':
+                    if ($locked->isOpen()) {
+                        return null;
+                    }
+
+                    $locked->status = Ticket::STATUS_OPEN;
+                    $locked->closed_at = null;
+                    break;
+
+                case 'archive':
+                    $locked->archived_at = now();
+                    $locked->archived_by = $request->user()->id;
+                    break;
+
+                case 'restore':
+                    if (! $locked->isArchived()) {
+                        return null;
+                    }
+
+                    $locked->archived_at = null;
+                    $locked->archived_by = null;
+                    break;
+            }
+
+            $locked->save();
+
+            return $locked;
+        });
+
+        if ($updated === null) {
+            return response()->json([
+                'message' => 'The requested state transition is not allowed.',
+            ], 409);
+        }
+
+        $updated->load('user:id,name')->loadCount('messages');
+
+        return (new TicketResource($updated))->response();
     }
 }

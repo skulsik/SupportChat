@@ -85,15 +85,32 @@ class TicketApiTest extends TestCase
             'client_message_id' => $uuid,
         ]);
 
-        $this->assertDatabaseCount('outbox_events', 1);
+        $this->assertDatabaseCount('outbox_events', 2);
 
-        $event = OutboxEvent::query()->first();
+        $messageEvent = OutboxEvent::query()
+            ->where('event_type', 'ticket.message.created')
+            ->firstOrFail();
 
-        $this->assertSame('ticket.message.created', $event->event_type);
-        $this->assertSame($correlationId, $event->correlation_id);
+        $ticketEvent = OutboxEvent::query()
+            ->where('event_type', 'ticket.created')
+            ->firstOrFail();
+
+        $this->assertSame($correlationId, $messageEvent->correlation_id);
+        $this->assertSame($correlationId, $ticketEvent->correlation_id);
+
         $this->assertSame(
             $this->getDatabaseMessageId($customer->id, $uuid),
-            $event->payload['message_id']
+            $messageEvent->payload['message_id']
+        );
+
+        $this->assertSame(
+            (int) $ticketEvent->aggregate_id,
+            (int) $ticketEvent->payload['ticket_id']
+        );
+
+        $this->assertSame(
+            (int) $ticketEvent->aggregate_id,
+            (int) $response->json('data.id')
         );
     }
 
@@ -287,4 +304,227 @@ class TicketApiTest extends TestCase
             ->where('client_message_id', $uuid)
             ->value('id');
     }
+
+    public function test_ticket_list_is_paginated_by_twenty(): void
+    {
+        $support = User::factory()->create([
+            'role' => User::ROLE_SUPPORT,
+        ]);
+
+        Ticket::factory()->count(25)->create();
+
+        $firstPage = $this->actingAs($support, 'sanctum')
+            ->getJson('/api/tickets?page=1')
+            ->assertOk()
+            ->assertJsonCount(20, 'data')
+            ->assertJsonPath('meta.current_page', 1)
+            ->assertJsonPath('meta.per_page', 20)
+            ->assertJsonPath('meta.total', 25)
+            ->assertJsonPath('meta.last_page', 2);
+
+        $this->assertNotNull($firstPage->json('links.next'));
+
+        $this->getJson('/api/tickets?page=2')
+            ->assertOk()
+            ->assertJsonCount(5, 'data')
+            ->assertJsonPath('meta.current_page', 2);
+    }
+
+    public function test_ticket_show_returns_latest_twenty_messages_in_order(): void
+    {
+        $support = User::factory()->create([
+            'role' => User::ROLE_SUPPORT,
+        ]);
+
+        $ticket = Ticket::factory()->create();
+
+        $messages = TicketMessage::factory()
+            ->count(25)
+            ->create([
+                'ticket_id' => $ticket->id,
+                'user_id' => $ticket->user_id,
+            ]);
+
+        $response = $this->actingAs($support, 'sanctum')
+            ->getJson("/api/tickets/{$ticket->id}")
+            ->assertOk()
+            ->assertJsonCount(20, 'data.messages');
+
+        $this->assertSame(
+            $messages[5]->id,
+            $response->json('data.messages.0.id')
+        );
+
+        $this->assertSame(
+            $messages[24]->id,
+            $response->json('data.messages.19.id')
+        );
+    }
+
+    public function test_message_history_uses_before_id_without_duplicates(): void
+    {
+        $support = User::factory()->create([
+            'role' => User::ROLE_SUPPORT,
+        ]);
+
+        $ticket = Ticket::factory()->create();
+
+        $messages = TicketMessage::factory()
+            ->count(25)
+            ->create([
+                'ticket_id' => $ticket->id,
+                'user_id' => $ticket->user_id,
+            ]);
+
+        $firstPage = $this->actingAs($support, 'sanctum')
+            ->getJson("/api/tickets/{$ticket->id}/messages")
+            ->assertOk()
+            ->assertJsonCount(20, 'data')
+            ->assertJsonPath('meta.has_more', true);
+
+        $this->assertSame(
+            $messages[5]->id,
+            $firstPage->json('meta.next_before_id')
+        );
+
+        $firstPageIds = collect($firstPage->json('data'))
+            ->pluck('id')
+            ->all();
+
+        $secondPage = $this->getJson(
+            "/api/tickets/{$ticket->id}/messages?before_id={$messages[5]->id}"
+        )
+            ->assertOk()
+            ->assertJsonCount(5, 'data')
+            ->assertJsonPath('meta.has_more', false)
+            ->assertJsonPath('meta.next_before_id', null);
+
+        $secondPageIds = collect($secondPage->json('data'))
+            ->pluck('id')
+            ->all();
+
+        $this->assertSame(
+            array_slice($messages->pluck('id')->all(), 0, 5),
+            $secondPageIds
+        );
+
+        $this->assertSame([], array_values(array_intersect(
+            $firstPageIds,
+            $secondPageIds
+        )));
+    }
+
+    public function test_message_history_can_sync_all_new_messages_after_reconnect(): void
+    {
+        $support = User::factory()->create([
+            'role' => User::ROLE_SUPPORT,
+        ]);
+
+        $ticket = Ticket::factory()->create();
+
+        $messages = TicketMessage::factory()
+            ->count(205)
+            ->create([
+                'ticket_id' => $ticket->id,
+                'user_id' => $ticket->user_id,
+            ]);
+
+        $this->actingAs($support, 'sanctum');
+
+        $firstPage = $this->getJson(
+            "/api/tickets/{$ticket->id}/messages?after_id=0"
+        )
+            ->assertOk()
+            ->assertJsonCount(100, 'data')
+            ->assertJsonPath('meta.per_page', 100)
+            ->assertJsonPath('meta.has_more', true);
+
+        $firstIds = collect($firstPage->json('data'))->pluck('id')->all();
+
+        $this->assertSame(
+            array_slice($messages->pluck('id')->all(), 0, 100),
+            $firstIds
+        );
+
+        $secondPage = $this->getJson(
+            "/api/tickets/{$ticket->id}/messages?after_id={$firstPage->json('meta.next_after_id')}"
+        )
+            ->assertOk()
+            ->assertJsonCount(100, 'data')
+            ->assertJsonPath('meta.has_more', true);
+
+        $secondIds = collect($secondPage->json('data'))->pluck('id')->all();
+
+        $this->assertSame(
+            array_slice($messages->pluck('id')->all(), 100, 100),
+            $secondIds
+        );
+
+        $thirdPage = $this->getJson(
+            "/api/tickets/{$ticket->id}/messages?after_id={$secondPage->json('meta.next_after_id')}"
+        )
+            ->assertOk()
+            ->assertJsonCount(5, 'data')
+            ->assertJsonPath('meta.has_more', false)
+            ->assertJsonPath('meta.next_after_id', null);
+
+        $thirdIds = collect($thirdPage->json('data'))->pluck('id')->all();
+
+        $this->assertSame(
+            array_slice($messages->pluck('id')->all(), 200, 5),
+            $thirdIds
+        );
+
+        $allIds = array_merge($firstIds, $secondIds, $thirdIds);
+
+        $this->assertCount(205, array_unique($allIds));
+        $this->assertSame($messages->pluck('id')->all(), $allIds);
+    }
+
+    public function test_message_history_rejects_before_and_after_cursors_together(): void
+    {
+        $support = User::factory()->create([
+            'role' => User::ROLE_SUPPORT,
+        ]);
+
+        $ticket = Ticket::factory()->create();
+
+        $this->actingAs($support, 'sanctum')
+            ->getJson("/api/tickets/{$ticket->id}/messages?before_id=10&after_id=5")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['before_id', 'after_id']);
+    }
+
+    public function test_customer_cannot_read_another_customers_message_history(): void
+    {
+        $customer = User::factory()->create([
+            'role' => User::ROLE_CUSTOMER,
+        ]);
+
+        $ticket = Ticket::factory()->create();
+
+        $this->actingAs($customer, 'sanctum')
+            ->getJson("/api/tickets/{$ticket->id}/messages")
+            ->assertNotFound();
+    }
+
+    public function test_customer_cannot_read_archived_ticket_message_history(): void
+    {
+        $customer = User::factory()->create([
+            'role' => User::ROLE_CUSTOMER,
+        ]);
+
+        $ticket = Ticket::factory()->create([
+            'user_id' => $customer->id,
+            'archived_at' => now(),
+            'archived_by' => User::factory()->create([
+                'role' => User::ROLE_SUPPORT,
+            ])->id,
+        ]);
+
+        $this->actingAs($customer, 'sanctum')
+            ->getJson("/api/tickets/{$ticket->id}/messages")
+            ->assertNotFound();
+    }
+
 }

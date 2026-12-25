@@ -10,6 +10,24 @@ class OutboxEventRecorder
 {
     public const EVENT_TICKET_MESSAGE_CREATED = 'ticket.message.created';
 
+    public const EVENT_TICKET_CREATED = 'ticket.created';
+
+    public function recordTicketCreated(
+        int $ticketId,
+        ?string $correlationId = null
+    ): OutboxEvent {
+        return OutboxEvent::create([
+            'id' => (string) Str::uuid(),
+            'event_type' => self::EVENT_TICKET_CREATED,
+            'aggregate_id' => $ticketId,
+            'correlation_id' => $correlationId ?? (string) Str::uuid(),
+            'payload' => [
+                'ticket_id' => $ticketId,
+            ],
+            'available_at' => now(),
+        ]);
+    }
+
     public function recordMessageCreated(
         TicketMessage $message,
         ?string $correlationId = null
