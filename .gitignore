@@ -40,3 +40,8 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+# Production environment
+.env.production
+.env.production.*
+!.env.production.example

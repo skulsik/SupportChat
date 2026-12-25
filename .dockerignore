@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+!.env.example
+!.env.production.example
+**/.env
+**/.env.*
+**/vendor
+**/node_modules
+**/.nuxt
+**/.output
+**/storage/logs
+**/storage/framework
+**/*.sqlite
+**/*.sqlite3
+.DS_Store
